@@ -9,6 +9,12 @@ import { LIGHTING_PRESETS, type FinishId, type LightingId } from './three/materi
 import type { LogoPartMetadata } from './three/naLogoGeometry';
 import { NaLogoScene, type CameraPresetId } from './three/NaLogoScene';
 
+interface HoverState {
+  part: LogoPartMetadata;
+  x: number;
+  y: number;
+}
+
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<NaLogoScene | null>(null);
@@ -20,7 +26,7 @@ export default function App() {
   const [autoRotate, setAutoRotate] = useState<boolean>(true);
   const [dockCollapsed, setDockCollapsed] = useState<boolean>(false);
 
-  const [hoveredPart, setHoveredPart] = useState<LogoPartMetadata | null>(null);
+  const [hoverState, setHoverState] = useState<HoverState | null>(null);
   const [selectedPart, setSelectedPart] = useState<LogoPartMetadata | null>(null);
   const [contextLost, setContextLost] = useState<boolean>(false);
 
@@ -30,7 +36,13 @@ export default function App() {
     if (!container) return;
 
     const sceneController = new NaLogoScene(container, 'gold', 'studio_dark', {
-      onPartHover: (part) => setHoveredPart(part),
+      onPartHover: (part, clientX, clientY) => {
+        if (!part) {
+          setHoverState(null);
+        } else {
+          setHoverState({ part, x: clientX, y: clientY });
+        }
+      },
       onPartSelect: (part) => setSelectedPart(part),
       onContextLost: (lost) => setContextLost(lost),
     });
@@ -42,7 +54,7 @@ export default function App() {
     };
   }, []);
 
-  // Keyboard shortcut 'H' to toggle Zen / Cinema mode
+  // Keyboard shortcut 'H' to toggle Zen / Cinema mode, 'Escape' to clear selected part
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -53,6 +65,8 @@ export default function App() {
       }
       if (e.key === 'h' || e.key === 'H') {
         setDockCollapsed((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        sceneRef.current?.selectPartById(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -87,6 +101,10 @@ export default function App() {
     });
   };
 
+  const handleSelectPartById = (partId: string | null) => {
+    sceneRef.current?.selectPartById(partId);
+  };
+
   const handleExportPng = () => {
     const dataUrl = sceneRef.current?.exportPng();
     if (!dataUrl) return;
@@ -97,7 +115,16 @@ export default function App() {
   };
 
   const isLightBg = LIGHTING_PRESETS[lightingId].isLightBg;
-  const activePart = selectedPart ?? hoveredPart;
+  const showHoverTooltip =
+    hoverState !== null &&
+    hoverState.part.partId !== selectedPart?.partId;
+
+  const tooltipLeft = hoverState
+    ? Math.min(hoverState.x + 16, window.innerWidth - 296)
+    : 0;
+  const tooltipTop = hoverState
+    ? Math.min(hoverState.y + 16, window.innerHeight - 160)
+    : 0;
 
   return (
     <main
@@ -127,11 +154,57 @@ export default function App() {
         >
           <span>Emblema Tridimensional</span>
           <span aria-hidden="true">·</span>
-          <span>Arraste para orbitar</span>
+          <span>Arraste para girar</span>
           <span aria-hidden="true">·</span>
-          <span>Clique nas camadas para inspecionar</span>
+          <span>Passe o mouse ou clique nas partes</span>
         </p>
       </header>
+
+      {/* Cursor-following hover inspection tooltip (solid/rgba surface, no backdrop-filter) */}
+      {showHoverTooltip && hoverState && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed z-30 pointer-events-none w-[272px] rounded-xl border px-3.5 py-2.5 shadow-xl transition-opacity duration-150 ${
+            isLightBg
+              ? 'bg-white/95 text-slate-900 border-slate-300/90 shadow-slate-900/15'
+              : 'bg-[#0e141f]/95 text-slate-100 border-white/15 shadow-black/70'
+          }`}
+          style={{
+            left: `${Math.max(12, tooltipLeft)}px`,
+            top: `${Math.max(12, tooltipTop)}px`,
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-display text-xs font-semibold tracking-tight">
+              {hoverState.part.label}
+            </span>
+          </div>
+          <div
+            className={`text-[11px] font-medium mt-0.5 ${
+              isLightBg ? 'text-amber-700' : 'text-amber-300'
+            }`}
+          >
+            {hoverState.part.subtitle}
+          </div>
+          <p
+            className={`mt-1.5 text-xs leading-snug ${
+              isLightBg ? 'text-slate-600' : 'text-slate-300'
+            }`}
+          >
+            {hoverState.part.shortMeaning}
+          </p>
+          <div
+            className={`mt-1.5 pt-1.5 border-t text-[11px] ${
+              isLightBg
+                ? 'border-slate-200 text-slate-500'
+                : 'border-white/10 text-slate-400'
+            }`}
+          >
+            Clique para fixar o significado completo
+          </div>
+        </div>
+      )}
 
       {/* Graceful WebGL context loss fallback */}
       {contextLost && (
@@ -162,7 +235,9 @@ export default function App() {
         autoRotate={autoRotate}
         onToggleAutoRotate={handleToggleAutoRotate}
         onExportPng={handleExportPng}
-        activePart={activePart}
+        selectedPart={selectedPart}
+        hoveredPart={hoverState?.part ?? null}
+        onSelectPartById={handleSelectPartById}
         isLightBg={isLightBg}
       />
     </main>

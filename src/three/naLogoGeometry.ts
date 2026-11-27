@@ -4,9 +4,19 @@ import type { NaMaterialSet } from './materials';
 export interface LogoPartMetadata {
   partId: string;
   label: string;
+  subtitle: string;
+  shortMeaning: string;
   meaning: string;
   baseZ: number;
   explodeOffsetZ: number;
+}
+
+export interface InteractivePartGroup {
+  object: THREE.Object3D;
+  meta: LogoPartMetadata;
+  materials: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>;
+  currentHighlight: number;
+  currentLiftZ: number;
 }
 
 export interface NaLogoBuildResult {
@@ -14,12 +24,20 @@ export interface NaLogoBuildResult {
   emblemGroup: THREE.Group;
   plinthGroup: THREE.Group;
   interactiveMeshes: THREE.Mesh[];
-  partGroups: Array<{
-    object: THREE.Object3D;
-    meta: LogoPartMetadata;
-  }>;
+  partGroups: InteractivePartGroup[];
   dispose: () => void;
 }
+
+export const SYMBOLIC_PARTS_ORDER: Array<{ partId: string; label: string }> = [
+  { partId: 'outer_ring', label: 'Círculo Universal' },
+  { partId: 'pillar_self', label: '1º Pilar · Eu' },
+  { partId: 'pillar_god', label: '2º Pilar · Poder Superior' },
+  { partId: 'pillar_society', label: '3º Pilar · Sociedade' },
+  { partId: 'pillar_service', label: '4º Pilar · Serviço' },
+  { partId: 'pyramid_crown', label: 'Pirâmide · Unidade' },
+  { partId: 'na_monogram', label: 'Monograma NA' },
+  { partId: 'medallion_disc', label: 'Disco & Princípios' },
+];
 
 function createExtrudedRingGeometry(
   outerR: number,
@@ -48,31 +66,47 @@ function createExtrudedRingGeometry(
   return geo;
 }
 
-function createDiamondFrameGeometry(
-  outerDiagRadius: number,
-  innerDiagRadius: number,
+/**
+ * Creates one mitered quadrant bar of the inscribed diamond so each of the four
+ * symbolic sides (Eu, Poder Superior, Sociedade, Serviço) is independently interactive.
+ */
+function createDiamondQuadrantBarGeometry(
+  quadrant: 'NW' | 'NE' | 'SE' | 'SW',
+  outerR: number,
+  innerR: number,
   depth: number,
 ): THREE.ExtrudeGeometry {
+  const inset = 0.026;
   const shape = new THREE.Shape();
-  shape.moveTo(0, outerDiagRadius);
-  shape.lineTo(-outerDiagRadius, 0);
-  shape.lineTo(0, -outerDiagRadius);
-  shape.lineTo(outerDiagRadius, 0);
-  shape.closePath();
 
-  const hole = new THREE.Path();
-  hole.moveTo(0, innerDiagRadius);
-  hole.lineTo(innerDiagRadius, 0);
-  hole.lineTo(0, -innerDiagRadius);
-  hole.lineTo(-innerDiagRadius, 0);
-  hole.closePath();
-  shape.holes.push(hole);
+  if (quadrant === 'NW') {
+    shape.moveTo(-inset, outerR - inset);
+    shape.lineTo(-outerR + inset, inset);
+    shape.lineTo(-innerR + inset, inset);
+    shape.lineTo(-inset, innerR - inset);
+  } else if (quadrant === 'NE') {
+    shape.moveTo(outerR - inset, inset);
+    shape.lineTo(inset, outerR - inset);
+    shape.lineTo(inset, innerR - inset);
+    shape.lineTo(innerR - inset, inset);
+  } else if (quadrant === 'SE') {
+    shape.moveTo(inset, -outerR + inset);
+    shape.lineTo(outerR - inset, -inset);
+    shape.lineTo(innerR - inset, -inset);
+    shape.lineTo(inset, -innerR + inset);
+  } else {
+    shape.moveTo(-outerR + inset, -inset);
+    shape.lineTo(-inset, -outerR + inset);
+    shape.lineTo(-inset, -innerR + inset);
+    shape.lineTo(-innerR + inset, -inset);
+  }
+  shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth,
     bevelEnabled: true,
-    bevelThickness: 0.038,
-    bevelSize: 0.032,
+    bevelThickness: 0.036,
+    bevelSize: 0.024,
     bevelSegments: 4,
   });
   geo.translate(0, 0, -depth / 2);
@@ -81,10 +115,10 @@ function createDiamondFrameGeometry(
 }
 
 /**
- * Builds the 4-faceted truncated pyramid inside the diamond representing
- * the four sides of the NA Service Symbol: Self, God, Society, Service.
+ * Builds one sloped side facet of the 4-sided pyramid corresponding to a quadrant.
  */
-function createFourFacetPyramidGeometry(
+function createPyramidFacetGeometry(
+  quadrant: 'NW' | 'NE' | 'SE' | 'SW',
   baseRadius: number,
   plateauRadius: number,
   baseZ: number,
@@ -92,7 +126,6 @@ function createFourFacetPyramidGeometry(
 ): THREE.BufferGeometry {
   const geo = new THREE.BufferGeometry();
 
-  // Four outer corners (N, W, S, E) and four inner plateau corners
   const bN = [0, baseRadius, baseZ];
   const bW = [-baseRadius, 0, baseZ];
   const bS = [0, -baseRadius, baseZ];
@@ -103,32 +136,38 @@ function createFourFacetPyramidGeometry(
   const tS = [0, -plateauRadius, topZ];
   const tE = [plateauRadius, 0, topZ];
 
-  const centerFront = [0, 0, topZ + 0.03];
-  const centerBack = [0, 0, baseZ - 0.02];
+  let b1: number[];
+  let b2: number[];
+  let t1: number[];
+  let t2: number[];
 
+  if (quadrant === 'NW') {
+    b1 = bN;
+    b2 = bW;
+    t1 = tN;
+    t2 = tW;
+  } else if (quadrant === 'SW') {
+    b1 = bW;
+    b2 = bS;
+    t1 = tW;
+    t2 = tS;
+  } else if (quadrant === 'SE') {
+    b1 = bS;
+    b2 = bE;
+    t1 = tS;
+    t2 = tE;
+  } else {
+    b1 = bE;
+    b2 = bN;
+    t1 = tE;
+    t2 = tN;
+  }
+
+  // Front slope + back cap triangle so exploded view stays solid from behind
   const triangles: number[] = [
-    // Side facet NW (Eu / Self)
-    ...bN, ...bW, ...tW,
-    ...bN, ...tW, ...tN,
-    // Side facet WS (Deus / God)
-    ...bW, ...bS, ...tS,
-    ...bW, ...tS, ...tW,
-    // Side facet SE (Sociedade / Society)
-    ...bS, ...bE, ...tE,
-    ...bS, ...tE, ...tS,
-    // Side facet EN (Serviço / Service)
-    ...bE, ...bN, ...tN,
-    ...bE, ...tN, ...tE,
-    // Front plateau (4 gentle facets meeting at slight center crown)
-    ...tN, ...tW, ...centerFront,
-    ...tW, ...tS, ...centerFront,
-    ...tS, ...tE, ...centerFront,
-    ...tE, ...tN, ...centerFront,
-    // Back cap so exploded view is solid from behind
-    ...bW, ...bN, ...centerBack,
-    ...bS, ...bW, ...centerBack,
-    ...bE, ...bS, ...centerBack,
-    ...bN, ...bE, ...centerBack,
+    ...b1, ...b2, ...t2,
+    ...b1, ...t2, ...t1,
+    ...b2, ...b1, 0, 0, baseZ - 0.02,
   ];
 
   geo.setAttribute('position', new THREE.Float32BufferAttribute(triangles, 3));
@@ -137,11 +176,41 @@ function createFourFacetPyramidGeometry(
 }
 
 /**
- * Precision sculpted vector "N" shape positioned on the left inside the diamond.
+ * Central plateau crown of the 4-sided pyramid (Unidade).
  */
+function createPyramidCrownGeometry(
+  plateauRadius: number,
+  baseZ: number,
+  topZ: number,
+): THREE.BufferGeometry {
+  const geo = new THREE.BufferGeometry();
+
+  const tN = [0, plateauRadius, topZ];
+  const tW = [-plateauRadius, 0, topZ];
+  const tS = [0, -plateauRadius, topZ];
+  const tE = [plateauRadius, 0, topZ];
+  const apex = [0, 0, topZ + 0.032];
+  const backCenter = [0, 0, baseZ - 0.02];
+
+  const triangles: number[] = [
+    ...tN, ...tW, ...apex,
+    ...tW, ...tS, ...apex,
+    ...tS, ...tE, ...apex,
+    ...tE, ...tN, ...apex,
+    // Back cap
+    ...tW, ...tN, ...backCenter,
+    ...tS, ...tW, ...backCenter,
+    ...tE, ...tS, ...backCenter,
+    ...tN, ...tE, ...backCenter,
+  ];
+
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(triangles, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createLetterNGeometry(): THREE.ExtrudeGeometry {
   const shape = new THREE.Shape();
-  // Counter-clockwise crisp geometric "N"
   shape.moveTo(-0.8, -0.46);
   shape.lineTo(-0.63, -0.46);
   shape.lineTo(-0.63, 0.14);
@@ -166,12 +235,8 @@ function createLetterNGeometry(): THREE.ExtrudeGeometry {
   return geo;
 }
 
-/**
- * Precision sculpted vector "A" shape positioned symmetrically on the right.
- */
 function createLetterAGeometry(): THREE.ExtrudeGeometry {
   const shape = new THREE.Shape();
-  // Outer silhouette (counter-clockwise)
   shape.moveTo(0.08, -0.46);
   shape.lineTo(0.26, -0.46);
   shape.lineTo(0.315, -0.25);
@@ -182,7 +247,6 @@ function createLetterAGeometry(): THREE.ExtrudeGeometry {
   shape.lineTo(0.37, 0.46);
   shape.closePath();
 
-  // Triangular counter hole (clockwise)
   const hole = new THREE.Path();
   hole.moveTo(0.46, 0.21);
   hole.lineTo(0.555, -0.09);
@@ -204,14 +268,12 @@ function createLetterAGeometry(): THREE.ExtrudeGeometry {
 
 function createMedallionDiscGeometry(radius: number, thickness: number): THREE.CylinderGeometry {
   const geo = new THREE.CylinderGeometry(radius, radius, thickness, 96, 1, false);
-  // Rotate so cylinder caps face +Z / -Z
   geo.rotateX(Math.PI / 2);
   geo.computeVertexNormals();
   return geo;
 }
 
 function createPedestalCradleGeometry(): THREE.LatheGeometry {
-  // Architectural stepped circular base sitting flush at y = 0 in local space
   const profile = [
     new THREE.Vector2(0.0, 0.0),
     new THREE.Vector2(1.75, 0.0),
@@ -234,13 +296,11 @@ function createPedestalCradleGeometry(): THREE.LatheGeometry {
 export function buildNaLogo3D(materials: NaMaterialSet): NaLogoBuildResult {
   const geometries: THREE.BufferGeometry[] = [];
   const interactiveMeshes: THREE.Mesh[] = [];
-  const partGroups: Array<{ object: THREE.Object3D; meta: LogoPartMetadata }> = [];
+  const partGroups: InteractivePartGroup[] = [];
 
   const rootGroup = new THREE.Group();
   rootGroup.name = 'NaLogoMonument';
 
-  // Emblem center at y = 0.05 so bottom of outer ring (R=2.25) rests cleanly
-  // into the pedestal cradle seated on floor y = -2.42
   const emblemGroup = new THREE.Group();
   emblemGroup.position.set(0, 0.05, 0);
   rootGroup.add(emblemGroup);
@@ -248,6 +308,7 @@ export function buildNaLogo3D(materials: NaMaterialSet): NaLogoBuildResult {
   const registerPart = (
     obj: THREE.Object3D,
     meshes: THREE.Mesh[],
+    partMats: Array<THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial>,
     meta: LogoPartMetadata,
   ) => {
     obj.position.z = meta.baseZ;
@@ -256,112 +317,191 @@ export function buildNaLogo3D(materials: NaMaterialSet): NaLogoBuildResult {
       m.castShadow = true;
       m.receiveShadow = true;
       m.userData.partMeta = meta;
-      m.layers.enable(1); // Raycast interactive layer
+      m.layers.enable(1);
       interactiveMeshes.push(m);
     });
     emblemGroup.add(obj);
-    partGroups.push({ object: obj, meta });
+    partGroups.push({
+      object: obj,
+      meta,
+      materials: partMats,
+      currentHighlight: 0,
+      currentLiftZ: 0,
+    });
   };
 
-  // 1. Medallion Backing Disc (with engraved radial motto)
+  // 1. Engraved Medallion Backing Disc
   const discGeo = createMedallionDiscGeometry(1.93, 0.12);
   geometries.push(discGeo);
-  const discMesh = new THREE.Mesh(discGeo, materials.enamelDiscMat);
-  registerPart(discMesh, [discMesh], {
+  const discMat = materials.createPartMaterial('enamelDisc');
+  const discMesh = new THREE.Mesh(discGeo, discMat);
+  registerPart(discMesh, [discMesh], [discMat], {
     partId: 'medallion_disc',
-    label: 'Disco Base Gravado',
-    meaning: 'Base maciça com os princípios de Boa Vontade, Unidade e Serviço gravados em relevo.',
+    label: 'Disco Base & Inscrição',
+    subtitle: 'Boa Vontade · Unidade · Serviço',
+    shortMeaning: 'Base gravada com os princípios fundamentais da irmandade.',
+    meaning:
+      'O disco gravado traz os valores que sustentam a caminhada: boa vontade como base da mudança, unidade para permanecer juntos e serviço para levar a mensagem.',
     baseZ: -0.11,
     explodeOffsetZ: -1.15,
   });
 
-  // 2. Outer Universal Circle Ring
+  // 2. Outer Universal Circle Ring + Inner Specular Rim Trim
+  const outerRingGroup = new THREE.Group();
   const outerRingGeo = createExtrudedRingGeometry(2.25, 1.9, 0.24, 0.045, 0.04);
-  geometries.push(outerRingGeo);
-  const outerRingMesh = new THREE.Mesh(outerRingGeo, materials.outerRingMat);
-  registerPart(outerRingMesh, [outerRingMesh], {
+  const rimTrimGeo = createExtrudedRingGeometry(1.94, 1.85, 0.14, 0.02, 0.018);
+  const studGeo = new THREE.OctahedronGeometry(0.088, 0);
+  geometries.push(outerRingGeo, rimTrimGeo, studGeo);
+
+  const outerRingMat = materials.createPartMaterial('outerRing');
+  const rimTrimMat = materials.createPartMaterial('rimAccent');
+
+  const outerRingMesh = new THREE.Mesh(outerRingGeo, outerRingMat);
+  const rimTrimMesh = new THREE.Mesh(rimTrimGeo, rimTrimMat);
+  rimTrimMesh.position.z = 0.08;
+  outerRingGroup.add(outerRingMesh, rimTrimMesh);
+
+  const studPositions: Array<[number, number, number]> = [
+    [0, 1.9, 0.18],
+    [1.9, 0, 0.18],
+    [0, -1.9, 0.18],
+    [-1.9, 0, 0.18],
+  ];
+  const outerMeshes: THREE.Mesh[] = [outerRingMesh, rimTrimMesh];
+  studPositions.forEach(([sx, sy, sz]) => {
+    const stud = new THREE.Mesh(studGeo, rimTrimMat);
+    stud.position.set(sx, sy, sz);
+    stud.scale.set(1, 1, 0.55);
+    outerRingGroup.add(stud);
+    outerMeshes.push(stud);
+  });
+
+  registerPart(outerRingGroup, outerMeshes, [outerRingMat, rimTrimMat], {
     partId: 'outer_ring',
     label: 'Círculo Universal',
-    meaning: 'Representa o programa mundial e inclusivo de Narcóticos Anônimos, aberto a todos.',
+    subtitle: 'Programa Mundial e Inclusivo',
+    shortMeaning: 'Representa um programa aberto a todos os adictos que desejam recuperação.',
+    meaning:
+      'Representa o programa mundial e inclusivo de Narcóticos Anônimos. Como um círculo sem começo nem fim, há espaço para qualquer adicto que deseje parar de usar.',
     baseZ: 0.0,
     explodeOffsetZ: -0.5,
   });
 
-  // 3. Inner Specular Rim Trim
-  const rimTrimGeo = createExtrudedRingGeometry(1.94, 1.85, 0.14, 0.02, 0.018);
-  geometries.push(rimTrimGeo);
-  const rimTrimMesh = new THREE.Mesh(rimTrimGeo, materials.rimAccentMat);
-  registerPart(rimTrimMesh, [rimTrimMesh], {
-    partId: 'rim_trim',
-    label: 'Aro de Acabamento Polido',
-    meaning: 'Filete interno espelhado que enquadra e une o círculo ao losango central.',
-    baseZ: 0.08,
-    explodeOffsetZ: 0.05,
-  });
-
-  // 4. 4-Faceted Pyramid Core (Self, God, Society, Service)
-  const pyramidGeo = createFourFacetPyramidGeometry(1.62, 1.15, -0.06, 0.08);
-  geometries.push(pyramidGeo);
-  const pyramidMesh = new THREE.Mesh(pyramidGeo, materials.pyramidMat);
-  registerPart(pyramidMesh, [pyramidMesh], {
-    partId: 'pyramid_core',
-    label: 'Pirâmide de Quatro Faces',
-    meaning: 'Base simbólica de quatro lados inclinados convergindo para a recuperação.',
+  // 3. Central Pyramid Crown (Unidade)
+  const crownGeo = createPyramidCrownGeometry(1.15, -0.06, 0.08);
+  geometries.push(crownGeo);
+  const crownMat = materials.createPartMaterial('pyramid');
+  const crownMesh = new THREE.Mesh(crownGeo, crownMat);
+  registerPart(crownMesh, [crownMesh], [crownMat], {
+    partId: 'pyramid_crown',
+    label: 'Pirâmide · Unidade',
+    subtitle: 'Convergência dos Quatro Lados',
+    shortMeaning: 'Os quatro pilares convergem para a unidade e a recuperação contínua.',
+    meaning:
+      'O plano central da pirâmide une os quatro pilares (Eu, Poder Superior, Sociedade e Serviço) em um único propósito comum: manter a unidade e a recuperação.',
     baseZ: 0.01,
-    explodeOffsetZ: 0.35,
+    explodeOffsetZ: 0.28,
   });
 
-  // 5. Inscribed Diamond Frame + 4 Cardinal Corner Studs
-  const diamondGroup = new THREE.Group();
-  const diamondGeo = createDiamondFrameGeometry(1.93, 1.56, 0.2);
-  geometries.push(diamondGeo);
-  const diamondMesh = new THREE.Mesh(diamondGeo, materials.diamondMat);
-  diamondGroup.add(diamondMesh);
-
-  const studGeo = new THREE.OctahedronGeometry(0.085, 0);
-  geometries.push(studGeo);
-  const studPositions: Array<[number, number, number]> = [
-    [0, 1.9, 0.13],
-    [1.9, 0, 0.13],
-    [0, -1.9, 0.13],
-    [-1.9, 0, 0.13],
+  // 4–7. Four Individual Pillars of the Diamond & Pyramid (NW, NE, SE, SW)
+  const pillarConfigs: Array<{
+    quadrant: 'NW' | 'NE' | 'SE' | 'SW';
+    partId: string;
+    label: string;
+    subtitle: string;
+    shortMeaning: string;
+    meaning: string;
+    explodeOffsetZ: number;
+  }> = [
+    {
+      quadrant: 'NW',
+      partId: 'pillar_self',
+      label: '1º Pilar · Eu',
+      subtitle: 'Autoconhecimento e Rendição',
+      shortMeaning: 'A recuperação começa na decisão pessoal e na honestidade consigo.',
+      meaning:
+        'O primeiro lado do losango simboliza o Eu. A jornada começa na aceitação pessoal, na honestidade interior e na disposição diária para viver limpo.',
+      explodeOffsetZ: 0.72,
+    },
+    {
+      quadrant: 'NE',
+      partId: 'pillar_god',
+      label: '2º Pilar · Poder Superior',
+      subtitle: 'Deus como cada um O concebe',
+      shortMeaning: 'Dimensão espiritual livre de dogmas, conforme cada membro O entende.',
+      meaning:
+        'O segundo lado representa a conexão com um Poder Superior amoroso e maior do que nós mesmos — sem vínculo religioso, na compreensão individual de cada pessoa.',
+      explodeOffsetZ: 0.86,
+    },
+    {
+      quadrant: 'SE',
+      partId: 'pillar_society',
+      label: '3º Pilar · Sociedade',
+      subtitle: 'Reintegração e Convivência',
+      shortMeaning: 'Reconstrução dos laços com a família, comunidade e vida social.',
+      meaning:
+        'O terceiro lado simboliza a Sociedade. Com a recuperação contínua, voltamos a construir relações saudáveis com a família, os amigos e o mundo ao redor.',
+      explodeOffsetZ: 0.72,
+    },
+    {
+      quadrant: 'SW',
+      partId: 'pillar_service',
+      label: '4º Pilar · Serviço',
+      subtitle: 'Levar a Mensagem',
+      shortMeaning: 'Só mantemos o que recebemos ao ajudar outro adicto que sofre.',
+      meaning:
+        'O quarto lado representa o Serviço. Apoiar o recém-chegado e servir na irmandade gratuitamente é o que mantém viva a esperança e fortalece a própria sobriedade.',
+      explodeOffsetZ: 0.86,
+    },
   ];
-  const diamondMeshes: THREE.Mesh[] = [diamondMesh];
-  studPositions.forEach(([sx, sy, sz]) => {
-    const stud = new THREE.Mesh(studGeo, materials.rimAccentMat);
-    stud.position.set(sx, sy, sz);
-    stud.scale.set(1, 1, 0.55);
-    diamondGroup.add(stud);
-    diamondMeshes.push(stud);
-  });
 
-  registerPart(diamondGroup, diamondMeshes, {
-    partId: 'diamond_frame',
-    label: 'Losango dos Quatro Pilares',
-    meaning: 'Os quatro lados representam: Eu, Deus (como o concebemos), Sociedade e Serviço.',
-    baseZ: 0.05,
-    explodeOffsetZ: 0.78,
-  });
+  for (const cfg of pillarConfigs) {
+    const pillarGroup = new THREE.Group();
+    const barGeo = createDiamondQuadrantBarGeometry(cfg.quadrant, 1.89, 1.59, 0.2);
+    const facetGeo = createPyramidFacetGeometry(cfg.quadrant, 1.62, 1.15, -0.1, 0.04);
+    geometries.push(barGeo, facetGeo);
 
-  // 6. Sculpted 3D "NA" Monogram
+    const barMat = materials.createPartMaterial('diamond');
+    const facetMat = materials.createPartMaterial('pyramid');
+
+    const barMesh = new THREE.Mesh(barGeo, barMat);
+    const facetMesh = new THREE.Mesh(facetGeo, facetMat);
+    pillarGroup.add(facetMesh, barMesh);
+
+    registerPart(pillarGroup, [barMesh, facetMesh], [barMat, facetMat], {
+      partId: cfg.partId,
+      label: cfg.label,
+      subtitle: cfg.subtitle,
+      shortMeaning: cfg.shortMeaning,
+      meaning: cfg.meaning,
+      baseZ: 0.05,
+      explodeOffsetZ: cfg.explodeOffsetZ,
+    });
+  }
+
+  // 8. Sculpted 3D "NA" Monogram
   const monogramGroup = new THREE.Group();
   const letterNGeo = createLetterNGeometry();
   const letterAGeo = createLetterAGeometry();
   geometries.push(letterNGeo, letterAGeo);
 
-  const letterNMesh = new THREE.Mesh(letterNGeo, materials.letterMat);
-  const letterAMesh = new THREE.Mesh(letterAGeo, materials.letterMat);
+  const letterMat = materials.createPartMaterial('letter');
+  const letterNMesh = new THREE.Mesh(letterNGeo, letterMat);
+  const letterAMesh = new THREE.Mesh(letterAGeo, letterMat);
   monogramGroup.add(letterNMesh, letterAMesh);
 
-  registerPart(monogramGroup, [letterNMesh, letterAMesh], {
+  registerPart(monogramGroup, [letterNMesh, letterAMesh], [letterMat], {
     partId: 'na_monogram',
-    label: 'Monograma NA em Alto Relevo',
-    meaning: 'As letras iniciais da irmandade de Narcóticos Anônimos esculpidas em destaque frontal.',
+    label: 'Monograma NA',
+    subtitle: 'Identidade da Irmandade',
+    shortMeaning: 'As iniciais de Narcóticos Anônimos unidas em alto relevo central.',
+    meaning:
+      'As letras N e A em destaque representam a Irmandade de Narcóticos Anônimos — homens e mulheres que se reúnem regularmente para ajudar uns aos outros a permanecerem limpos.',
     baseZ: 0.16,
-    explodeOffsetZ: 1.45,
+    explodeOffsetZ: 1.48,
   });
 
-  // 7. Grounded Architectural Plinth Cradle (sits flush on y = -2.42)
+  // Grounded Architectural Plinth Cradle (sits flush on y = -2.42)
   const plinthGroup = new THREE.Group();
   plinthGroup.position.set(0, -2.42, 0);
 
@@ -372,16 +512,14 @@ export function buildNaLogo3D(materials: NaMaterialSet): NaLogoBuildResult {
   plinthMesh.receiveShadow = true;
   plinthGroup.add(plinthMesh);
 
-  // Subtle metallic trim ring around plinth collar
   const plinthCollarGeo = new THREE.TorusGeometry(1.37, 0.022, 16, 72);
   plinthCollarGeo.rotateX(Math.PI / 2);
   geometries.push(plinthCollarGeo);
-  const plinthCollar = new THREE.Mesh(plinthCollarGeo, materials.rimAccentMat);
+  const plinthCollar = new THREE.Mesh(plinthCollarGeo, materials.rimAccentSharedMat);
   plinthCollar.position.y = 0.24;
   plinthCollar.castShadow = true;
   plinthGroup.add(plinthCollar);
 
-  // Two precision cradle brackets holding the bottom arc of the emblem
   const bracketGeo = new THREE.BoxGeometry(0.18, 0.34, 0.44);
   geometries.push(bracketGeo);
   [-0.58, 0.58].forEach((bx) => {

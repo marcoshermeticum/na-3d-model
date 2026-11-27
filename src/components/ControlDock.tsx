@@ -1,12 +1,16 @@
 import {
   Camera,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Download,
+  Info,
   Layers,
   Pause,
   Play,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   FINISH_PRESETS,
@@ -15,7 +19,10 @@ import {
   type LightingId,
 } from '../three/materials';
 import { CAMERA_PRESETS, type CameraPresetId } from '../three/NaLogoScene';
-import type { LogoPartMetadata } from '../three/naLogoGeometry';
+import {
+  SYMBOLIC_PARTS_ORDER,
+  type LogoPartMetadata,
+} from '../three/naLogoGeometry';
 
 interface ControlDockProps {
   collapsed: boolean;
@@ -31,7 +38,9 @@ interface ControlDockProps {
   autoRotate: boolean;
   onToggleAutoRotate: () => void;
   onExportPng: () => void;
-  activePart: LogoPartMetadata | null;
+  selectedPart: LogoPartMetadata | null;
+  hoveredPart: LogoPartMetadata | null;
+  onSelectPartById: (partId: string | null) => void;
   isLightBg: boolean;
 }
 
@@ -53,7 +62,9 @@ export function ControlDock({
   autoRotate,
   onToggleAutoRotate,
   onExportPng,
-  activePart,
+  selectedPart,
+  hoveredPart,
+  onSelectPartById,
   isLightBg,
 }: ControlDockProps) {
   const surfaceClass = isLightBg
@@ -70,10 +81,27 @@ export function ControlDock({
     ? 'text-slate-600 hover:text-slate-900'
     : 'text-slate-400 hover:text-slate-100';
 
+  const activePart = selectedPart ?? hoveredPart;
+
+  const stepPart = (direction: -1 | 1) => {
+    if (!selectedPart) {
+      onSelectPartById(
+        direction === 1
+          ? SYMBOLIC_PARTS_ORDER[0].partId
+          : SYMBOLIC_PARTS_ORDER[SYMBOLIC_PARTS_ORDER.length - 1].partId,
+      );
+      return;
+    }
+    const idx = SYMBOLIC_PARTS_ORDER.findIndex((p) => p.partId === selectedPart.partId);
+    const nextIdx =
+      (idx + direction + SYMBOLIC_PARTS_ORDER.length) % SYMBOLIC_PARTS_ORDER.length;
+    onSelectPartById(SYMBOLIC_PARTS_ORDER[nextIdx].partId);
+  };
+
   return (
     <div
       className="fixed bottom-5 left-1/2 z-20 -translate-x-1/2 flex flex-col items-center pointer-events-none"
-      style={{ width: 'min(940px, 94vw)' }}
+      style={{ width: 'min(960px, 94vw)' }}
     >
       {/* Collapse / Expand toggle tab */}
       <button
@@ -104,20 +132,71 @@ export function ControlDock({
             : 'opacity-100 translate-y-0 p-3 sm:px-4 sm:py-3'
         }`}
       >
-        {/* Optional static symbolism readout when hovering or selecting a 3D part */}
-        {activePart && (
-          <div
-            className={`mb-2.5 pb-2 border-b flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${
-              isLightBg ? 'border-slate-200' : 'border-white/10'
-            }`}
-          >
-            <span className="font-semibold tracking-tight">{activePart.label}</span>
-            <span aria-hidden="true" className={subtleTextClass}>
-              ·
-            </span>
-            <span className={subtleTextClass}>{activePart.meaning}</span>
+        {/* Interactive Symbolism Readout & Guided Part Explorer */}
+        <div
+          className={`mb-2.5 pb-2.5 border-b flex items-start justify-between gap-3 ${
+            isLightBg ? 'border-slate-200' : 'border-white/10'
+          }`}
+        >
+          {activePart ? (
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs sm:text-[13px]">
+                <span className="font-display font-semibold tracking-tight">
+                  {activePart.label}
+                </span>
+                <span aria-hidden="true" className={subtleTextClass}>
+                  ·
+                </span>
+                <span className={isLightBg ? 'text-amber-700 font-medium' : 'text-amber-300 font-medium'}>
+                  {activePart.subtitle}
+                </span>
+              </div>
+              <p className={`mt-1 text-xs leading-relaxed ${subtleTextClass}`}>
+                {activePart.meaning}
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 text-xs py-0.5">
+              <Info className={`w-3.5 h-3.5 shrink-0 ${subtleTextClass}`} aria-hidden="true" />
+              <span className={subtleTextClass}>
+                Passe o mouse ou clique em qualquer parte da medalha (anel, os 4 lados do losango, pirâmide ou letras) para ver seu significado.
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => stepPart(-1)}
+              title="Parte anterior do simbolismo"
+              aria-label="Parte anterior"
+              className={`p-1.5 rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${segBgClass} ${segIdleClass}`}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => stepPart(1)}
+              title="Próxima parte do simbolismo"
+              aria-label="Próxima parte"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-amber-400 ${segBgClass} ${segIdleClass}`}
+            >
+              <span>{selectedPart ? 'Próxima' : 'Explorar partes'}</span>
+              <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {selectedPart && (
+              <button
+                type="button"
+                onClick={() => onSelectPartById(null)}
+                title="Fechar inspeção"
+                aria-label="Fechar inspeção"
+                className={`p-1.5 rounded-md transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${segBgClass} ${segIdleClass}`}
+              >
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
           </div>
-        )}
+        </div>
 
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {/* 1. Material Finishes */}

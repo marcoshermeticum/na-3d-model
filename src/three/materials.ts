@@ -12,6 +12,7 @@ export interface FinishPreset {
   primaryHex: number;
   secondaryHex: number;
   enamelHex: number;
+  highlightHex: number;
   enamelCss: string;
   ringCss: string;
   textCss: string;
@@ -30,6 +31,7 @@ export const FINISH_PRESETS: Record<FinishId, FinishPreset> = {
     primaryHex: 0xdab14c,
     secondaryHex: 0xf4dc92,
     enamelHex: 0x11203d,
+    highlightHex: 0xffcf5c,
     enamelCss: '#0f1c36',
     ringCss: '#d4a843',
     textCss: '#e9cb7c',
@@ -46,6 +48,7 @@ export const FINISH_PRESETS: Record<FinishId, FinishPreset> = {
     primaryHex: 0xd9e1ec,
     secondaryHex: 0xffffff,
     enamelHex: 0x16499a,
+    highlightHex: 0x6cb2ff,
     enamelCss: '#133e85',
     ringCss: '#9ec2ff',
     textCss: '#dce8ff',
@@ -62,6 +65,7 @@ export const FINISH_PRESETS: Record<FinishId, FinishPreset> = {
     primaryHex: 0xcfd6df,
     secondaryHex: 0xf3f6fa,
     enamelHex: 0x151921,
+    highlightHex: 0x8cc8ff,
     enamelCss: '#13171f',
     ringCss: '#a8b3c2',
     textCss: '#d5dde7',
@@ -78,6 +82,7 @@ export const FINISH_PRESETS: Record<FinishId, FinishPreset> = {
     primaryHex: 0xc2814f,
     secondaryHex: 0xe6b587,
     enamelHex: 0x261812,
+    highlightHex: 0xffb36b,
     enamelCss: '#231610',
     ringCss: '#d29563',
     textCss: '#e8bf9a',
@@ -94,6 +99,7 @@ export const FINISH_PRESETS: Record<FinishId, FinishPreset> = {
     primaryHex: 0xe2ce92,
     secondaryHex: 0xf8ecc2,
     enamelHex: 0x145e43,
+    highlightHex: 0x5be3aa,
     enamelCss: '#115139',
     ringCss: '#dfd09f',
     textCss: '#f0e2b5',
@@ -172,16 +178,19 @@ export const LIGHTING_PRESETS: Record<LightingId, LightingPreset> = {
   },
 };
 
+export type MaterialRole =
+  | 'outerRing'
+  | 'rimAccent'
+  | 'diamond'
+  | 'pyramid'
+  | 'enamelDisc'
+  | 'letter';
+
 export interface NaMaterialSet {
-  outerRingMat: THREE.MeshPhysicalMaterial;
-  rimAccentMat: THREE.MeshPhysicalMaterial;
-  diamondMat: THREE.MeshPhysicalMaterial;
-  pyramidMat: THREE.MeshStandardMaterial;
-  enamelDiscMat: THREE.MeshStandardMaterial;
-  letterMat: THREE.MeshPhysicalMaterial;
   plinthMat: THREE.MeshStandardMaterial;
-  brushedMap: THREE.CanvasTexture;
-  faceTexture: THREE.CanvasTexture | null;
+  rimAccentSharedMat: THREE.MeshPhysicalMaterial;
+  highlightColor: THREE.Color;
+  createPartMaterial: (role: MaterialRole) => THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
   applyFinish: (preset: FinishPreset, maxAnisotropy: number) => void;
   dispose: () => void;
 }
@@ -191,70 +200,28 @@ export function createNaMaterials(
   maxAnisotropy: number,
 ): NaMaterialSet {
   const brushedMap = createBrushedMetalMap(maxAnisotropy);
-
-  const outerRingMat = new THREE.MeshPhysicalMaterial({
-    color: initialFinish.primaryHex,
-    metalness: initialFinish.metalness,
-    roughness: initialFinish.primaryRoughness,
-    roughnessMap: brushedMap,
-    anisotropy: 0.75,
-    anisotropyRotation: Math.PI / 6,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 1.2,
-  });
-
-  const rimAccentMat = new THREE.MeshPhysicalMaterial({
-    color: initialFinish.secondaryHex,
-    metalness: 0.98,
-    roughness: initialFinish.accentRoughness,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.4,
-  });
-
-  const diamondMat = new THREE.MeshPhysicalMaterial({
-    color: initialFinish.primaryHex,
-    metalness: initialFinish.metalness,
-    roughness: Math.min(initialFinish.primaryRoughness + 0.05, 0.45),
-    roughnessMap: brushedMap,
-    anisotropy: 0.85,
-    anisotropyRotation: Math.PI / 4,
-    clearcoat: 0.4,
-    clearcoatRoughness: 0.14,
-    envMapIntensity: 1.25,
-  });
-
-  // Satin matte-metallic contrast (>= 0.25 roughness delta vs polished letters/rim)
-  const pyramidMat = new THREE.MeshStandardMaterial({
-    color: initialFinish.enamelHex,
-    metalness: 0.28,
-    roughness: initialFinish.enamelRoughness,
-    envMapIntensity: 0.9,
-  });
-
-  const faceTexture = createMedallionFaceTexture(
+  let currentFinish = initialFinish;
+  let faceTexture: THREE.CanvasTexture | null = createMedallionFaceTexture(
     maxAnisotropy,
     initialFinish.enamelCss,
     initialFinish.ringCss,
     initialFinish.textCss,
   );
 
-  const enamelDiscMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    map: faceTexture,
-    metalness: 0.18,
-    roughness: initialFinish.enamelRoughness + 0.08,
-    envMapIntensity: 0.85,
-  });
+  const highlightColor = new THREE.Color(initialFinish.highlightHex);
 
-  const letterMat = new THREE.MeshPhysicalMaterial({
+  const tracked: Array<{
+    role: MaterialRole;
+    mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+  }> = [];
+
+  const rimAccentSharedMat = new THREE.MeshPhysicalMaterial({
     color: initialFinish.secondaryHex,
     metalness: 0.98,
     roughness: initialFinish.accentRoughness,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.06,
-    envMapIntensity: 1.45,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.4,
   });
 
   const plinthMat = new THREE.MeshStandardMaterial({
@@ -265,59 +232,148 @@ export function createNaMaterials(
     envMapIntensity: 0.8,
   });
 
-  const state: NaMaterialSet = {
-    outerRingMat,
-    rimAccentMat,
-    diamondMat,
-    pyramidMat,
-    enamelDiscMat,
-    letterMat,
+  const createPartMaterial = (role: MaterialRole) => {
+    let mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+
+    switch (role) {
+      case 'outerRing':
+        mat = new THREE.MeshPhysicalMaterial({
+          color: currentFinish.primaryHex,
+          metalness: currentFinish.metalness,
+          roughness: currentFinish.primaryRoughness,
+          roughnessMap: brushedMap,
+          anisotropy: 0.75,
+          anisotropyRotation: Math.PI / 6,
+          clearcoat: 0.35,
+          clearcoatRoughness: 0.18,
+          envMapIntensity: 1.2,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+      case 'rimAccent':
+        mat = new THREE.MeshPhysicalMaterial({
+          color: currentFinish.secondaryHex,
+          metalness: 0.98,
+          roughness: currentFinish.accentRoughness,
+          clearcoat: 0.65,
+          clearcoatRoughness: 0.08,
+          envMapIntensity: 1.4,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+      case 'diamond':
+        mat = new THREE.MeshPhysicalMaterial({
+          color: currentFinish.primaryHex,
+          metalness: currentFinish.metalness,
+          roughness: Math.min(currentFinish.primaryRoughness + 0.05, 0.45),
+          roughnessMap: brushedMap,
+          anisotropy: 0.85,
+          anisotropyRotation: Math.PI / 4,
+          clearcoat: 0.4,
+          clearcoatRoughness: 0.14,
+          envMapIntensity: 1.25,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+      case 'pyramid':
+        mat = new THREE.MeshStandardMaterial({
+          color: currentFinish.enamelHex,
+          metalness: 0.28,
+          roughness: currentFinish.enamelRoughness,
+          envMapIntensity: 0.9,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+      case 'enamelDisc':
+        mat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          map: faceTexture,
+          metalness: 0.18,
+          roughness: currentFinish.enamelRoughness + 0.08,
+          envMapIntensity: 0.85,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+      case 'letter':
+        mat = new THREE.MeshPhysicalMaterial({
+          color: currentFinish.secondaryHex,
+          metalness: 0.98,
+          roughness: currentFinish.accentRoughness,
+          clearcoat: 0.85,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 1.45,
+          emissive: highlightColor.clone(),
+          emissiveIntensity: 0,
+        });
+        break;
+    }
+
+    tracked.push({ role, mat });
+    return mat;
+  };
+
+  return {
     plinthMat,
-    brushedMap,
-    faceTexture,
+    rimAccentSharedMat,
+    highlightColor,
+    createPartMaterial,
     applyFinish(preset: FinishPreset, aniso: number) {
-      outerRingMat.color.setHex(preset.primaryHex);
-      outerRingMat.metalness = preset.metalness;
-      outerRingMat.roughness = preset.primaryRoughness;
+      currentFinish = preset;
+      highlightColor.setHex(preset.highlightHex);
 
-      rimAccentMat.color.setHex(preset.secondaryHex);
-      rimAccentMat.roughness = preset.accentRoughness;
-
-      diamondMat.color.setHex(preset.primaryHex);
-      diamondMat.metalness = preset.metalness;
-      diamondMat.roughness = Math.min(preset.primaryRoughness + 0.05, 0.45);
-
-      pyramidMat.color.setHex(preset.enamelHex);
-      pyramidMat.roughness = preset.enamelRoughness;
-
-      letterMat.color.setHex(preset.secondaryHex);
-      letterMat.roughness = preset.accentRoughness;
-
-      const prevTex = state.faceTexture;
-      const nextTex = createMedallionFaceTexture(
+      const prevTex = faceTexture;
+      faceTexture = createMedallionFaceTexture(
         aniso,
         preset.enamelCss,
         preset.ringCss,
         preset.textCss,
       );
-      state.faceTexture = nextTex;
-      enamelDiscMat.map = nextTex;
-      enamelDiscMat.roughness = preset.enamelRoughness + 0.08;
-      enamelDiscMat.needsUpdate = true;
       prevTex?.dispose();
+
+      rimAccentSharedMat.color.setHex(preset.secondaryHex);
+      rimAccentSharedMat.roughness = preset.accentRoughness;
+
+      for (const item of tracked) {
+        item.mat.emissive.copy(highlightColor);
+        switch (item.role) {
+          case 'outerRing':
+            item.mat.color.setHex(preset.primaryHex);
+            item.mat.metalness = preset.metalness;
+            item.mat.roughness = preset.primaryRoughness;
+            break;
+          case 'rimAccent':
+          case 'letter':
+            item.mat.color.setHex(preset.secondaryHex);
+            item.mat.roughness = preset.accentRoughness;
+            break;
+          case 'diamond':
+            item.mat.color.setHex(preset.primaryHex);
+            item.mat.metalness = preset.metalness;
+            item.mat.roughness = Math.min(preset.primaryRoughness + 0.05, 0.45);
+            break;
+          case 'pyramid':
+            item.mat.color.setHex(preset.enamelHex);
+            item.mat.roughness = preset.enamelRoughness;
+            break;
+          case 'enamelDisc':
+            item.mat.map = faceTexture;
+            item.mat.roughness = preset.enamelRoughness + 0.08;
+            item.mat.needsUpdate = true;
+            break;
+        }
+      }
     },
     dispose() {
-      outerRingMat.dispose();
-      rimAccentMat.dispose();
-      diamondMat.dispose();
-      pyramidMat.dispose();
-      enamelDiscMat.dispose();
-      letterMat.dispose();
+      tracked.forEach((item) => item.mat.dispose());
+      rimAccentSharedMat.dispose();
       plinthMat.dispose();
       brushedMap.dispose();
-      state.faceTexture?.dispose();
+      faceTexture?.dispose();
     },
   };
-
-  return state;
 }

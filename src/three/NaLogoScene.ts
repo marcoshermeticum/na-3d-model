@@ -50,7 +50,7 @@ export const CAMERA_PRESETS: Record<CameraPresetId, CameraPresetConfig> = {
 };
 
 export interface NaLogoSceneCallbacks {
-  onPartHover?: (part: LogoPartMetadata | null) => void;
+  onPartHover?: (part: LogoPartMetadata | null, clientX: number, clientY: number) => void;
   onPartSelect?: (part: LogoPartMetadata | null) => void;
   onContextLost?: (lost: boolean) => void;
 }
@@ -95,12 +95,12 @@ export class NaLogoScene {
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
-  private softboxes: THREE.RectAreaLight[] = [];
 
   private raycaster = new THREE.Raycaster();
   private lastRaycastTime = 0;
   private hoveredPartId: string | null = null;
   private selectedPartId: string | null = null;
+  private pointerDownPos = { x: 0, y: 0 };
 
   private targetExploded = 0;
   private currentExploded = 0;
@@ -217,11 +217,9 @@ export class NaLogoScene {
       leftSoftbox.position.set(-5.2, 1.2, 3.4);
       leftSoftbox.lookAt(0, 0, 0);
       this.scene.add(leftSoftbox);
-
-      this.softboxes.push(topSoftbox, leftSoftbox);
     }
 
-    // Build PBR materials & composite 7-part 3D NA Logo
+    // Build PBR materials & composite 8-part interactive 3D NA Logo
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.materials = createNaMaterials(FINISH_PRESETS[initialFinish], maxAniso);
     this.logoBuild = buildNaLogo3D(this.materials);
@@ -271,10 +269,17 @@ export class NaLogoScene {
   private onControlsStart = () => {
     this.userInteracting = true;
     this.cameraTransitionActive = false;
+    this.resettingTurntable = false;
+    if (this.hoveredPartId !== null) {
+      this.hoveredPartId = null;
+      this.callbacks.onPartHover?.(null, 0, 0);
+    }
+    this.renderer.domElement.style.cursor = 'grabbing';
   };
 
   private onControlsEnd = () => {
     this.userInteracting = false;
+    this.renderer.domElement.style.cursor = this.hoveredPartId ? 'pointer' : 'grab';
     this.requestRender();
   };
 
@@ -292,10 +297,14 @@ export class NaLogoScene {
     this.requestRender();
   };
 
+  private onPointerDown = (event: PointerEvent) => {
+    this.pointerDownPos = { x: event.clientX, y: event.clientY };
+  };
+
   private onPointerMove = (event: PointerEvent) => {
-    if (this.disposed) return;
+    if (this.disposed || this.userInteracting) return;
     const now = performance.now();
-    if (now - this.lastRaycastTime < 55) return;
+    if (now - this.lastRaycastTime < 45) return;
     this.lastRaycastTime = now;
 
     const part = this.raycastPart(event);
@@ -303,21 +312,39 @@ export class NaLogoScene {
     if (nextId !== this.hoveredPartId) {
       this.hoveredPartId = nextId;
       this.renderer.domElement.style.cursor = part ? 'pointer' : 'grab';
-      this.callbacks.onPartHover?.(part);
+      this.clock.getDelta();
+      this.requestRender();
+    }
+    this.callbacks.onPartHover?.(part, event.clientX, event.clientY);
+  };
+
+  private onPointerLeave = () => {
+    if (this.hoveredPartId !== null) {
+      this.hoveredPartId = null;
+      this.renderer.domElement.style.cursor = 'grab';
+      this.callbacks.onPartHover?.(null, 0, 0);
+      this.clock.getDelta();
+      this.requestRender();
     }
   };
 
-  private onClick = (event: MouseEvent) => {
+  private onPointerUp = (event: PointerEvent) => {
     if (this.disposed) return;
+    const dx = event.clientX - this.pointerDownPos.x;
+    const dy = event.clientY - this.pointerDownPos.y;
+    // Ignore drag gestures used for orbiting the camera
+    if (dx * dx + dy * dy > 25) return;
+
     const part = this.raycastPart(event);
     const nextId = part?.partId ?? null;
-    if (nextId === this.selectedPartId) {
+    if (nextId === this.selectedPartId || nextId === null) {
       this.selectedPartId = null;
       this.callbacks.onPartSelect?.(null);
     } else {
       this.selectedPartId = nextId;
       this.callbacks.onPartSelect?.(part);
     }
+    this.clock.getDelta();
     this.requestRender();
   };
 
@@ -355,10 +382,24 @@ export class NaLogoScene {
     window.addEventListener('resize', this.onResize);
     const dom = this.renderer.domElement;
     dom.style.cursor = 'grab';
+    dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointermove', this.onPointerMove);
-    dom.addEventListener('click', this.onClick);
+    dom.addEventListener('pointerleave', this.onPointerLeave);
+    dom.addEventListener('pointerup', this.onPointerUp);
     dom.addEventListener('webglcontextlost', this.onContextLost);
     dom.addEventListener('webglcontextrestored', this.onContextRestored);
+  }
+
+  public selectPartById(partId: string | null) {
+    this.selectedPartId = partId;
+    if (partId === null) {
+      this.callbacks.onPartSelect?.(null);
+    } else {
+      const found = this.logoBuild.partGroups.find((p) => p.meta.partId === partId);
+      this.callbacks.onPartSelect?.(found?.meta ?? null);
+    }
+    this.clock.getDelta();
+    this.requestRender();
   }
 
   public setFinish(finishId: FinishId) {
@@ -389,6 +430,7 @@ export class NaLogoScene {
 
   public setExploded(amount: number) {
     this.targetExploded = THREE.MathUtils.clamp(amount, 0, 1);
+    this.clock.getDelta();
     this.requestRender();
   }
 
@@ -406,7 +448,6 @@ export class NaLogoScene {
     this.transitionGoalTarget.set(...cfg.target);
     this.cameraTransitionActive = true;
     this.resettingTurntable = true;
-    // Normalize rotation angle into [-PI, PI] for shortest return path
     const twoPi = Math.PI * 2;
     let rot = this.logoBuild.rootGroup.rotation.y % twoPi;
     if (rot > Math.PI) rot -= twoPi;
@@ -457,9 +498,46 @@ export class NaLogoScene {
       this.currentExploded = this.targetExploded;
     }
 
+    // Per-part interactive highlight + tactile Z-lift animation
     for (const part of this.logoBuild.partGroups) {
+      const isSelected = this.selectedPartId === part.meta.partId;
+      const isHovered = this.hoveredPartId === part.meta.partId;
+
+      const targetHighlight = isSelected ? 0.45 : isHovered ? 0.3 : 0;
+      const targetLiftZ = isSelected ? 0.095 : isHovered ? 0.05 : 0;
+
+      if (Math.abs(part.currentHighlight - targetHighlight) > 0.004) {
+        part.currentHighlight = THREE.MathUtils.damp(
+          part.currentHighlight,
+          targetHighlight,
+          12.0,
+          delta,
+        );
+        needsMoreFrames = true;
+      } else {
+        part.currentHighlight = targetHighlight;
+      }
+
+      if (Math.abs(part.currentLiftZ - targetLiftZ) > 0.001) {
+        part.currentLiftZ = THREE.MathUtils.damp(
+          part.currentLiftZ,
+          targetLiftZ,
+          11.0,
+          delta,
+        );
+        needsMoreFrames = true;
+      } else {
+        part.currentLiftZ = targetLiftZ;
+      }
+
+      for (const mat of part.materials) {
+        mat.emissiveIntensity = part.currentHighlight;
+      }
+
       part.object.position.z =
-        part.meta.baseZ + part.meta.explodeOffsetZ * this.currentExploded;
+        part.meta.baseZ +
+        part.meta.explodeOffsetZ * this.currentExploded +
+        part.currentLiftZ;
     }
 
     // Smooth camera preset transition
@@ -533,12 +611,13 @@ export class NaLogoScene {
       }
     }
 
-    // Subtle showcase turntable rotation when enabled
+    // Subtle showcase turntable rotation when enabled (paused when inspecting a selected part)
     if (
       this.autoRotate &&
       !this.userInteracting &&
       !this.cameraTransitionActive &&
-      !this.resettingTurntable
+      !this.resettingTurntable &&
+      this.selectedPartId === null
     ) {
       if (!this.isSoftwareGl) {
         this.logoBuild.rootGroup.rotation.y += delta * 0.24;
@@ -596,8 +675,10 @@ export class NaLogoScene {
 
     window.removeEventListener('resize', this.onResize);
     const dom = this.renderer.domElement;
+    dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointermove', this.onPointerMove);
-    dom.removeEventListener('click', this.onClick);
+    dom.removeEventListener('pointerleave', this.onPointerLeave);
+    dom.removeEventListener('pointerup', this.onPointerUp);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
     dom.removeEventListener('webglcontextrestored', this.onContextRestored);
 
